@@ -256,6 +256,7 @@ class NativeRuntimeHost:
         self.last_health = 0.
         self.file_sequence, self.file_calls = 1, 0
         self.file_reader = None
+        self.office_continuation = None
         self.upload_source = None
 
     async def connect(self, bootstrap):
@@ -429,6 +430,9 @@ class NativeRuntimeHost:
             self.monitor.cancel()
             self.monitor = None
         self.file_reader = None
+        office, self.office_continuation = self.office_continuation, None
+        if office is not None:
+            office.resources.close()
         if self.upload_source is not None:
             self.upload_source[3].close()
             self.upload_source = None

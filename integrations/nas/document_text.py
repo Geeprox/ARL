@@ -6,6 +6,7 @@ This component does not register a Mio tool or imply a deployed parser.
 """
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import io
 import json
 import os
@@ -25,6 +26,9 @@ MAX_TEXT_BYTES = 65536
 MAX_UNITS = 128
 MAX_RESULT_BYTES = 180224  # Leave room for the authenticated owner envelope.
 MAX_DOCUMENT_BYTES = 2**53 - 1  # Exact JSON integer range, matching NAS downloads.
+MAX_CACHED_OFFICE_XML_BYTES = 4 * 1024 * 1024  # Cache weight, not a part size limit.
+MAX_CACHED_OFFICE_MEMBERS = 4096
+MAX_CACHED_OFFICE_DIRECTORY_BYTES = 1024 * 1024
 OFFICE_FORMATS = {"docx": "docx", "docm": "docx", "xlsx": "xlsx", "xlsm": "xlsx", "pptx": "pptx", "pptm": "pptx"}
 PLAIN_FORMATS = {"txt", "md", "markdown", "csv", "tsv", "log", "json", "jsonl", "xml", "yaml", "yml"}
 LEGACY_WORD_FORMATS = {"doc", "rtf", "odt"}
@@ -117,7 +121,7 @@ class OfficeTree(ET.TreeBuilder):
 
 
 class Parts:
-    def __init__(self, raw):
+    def __init__(self, raw, *, cache_xml=False):
         try:
             self.zip = zipfile.ZipFile(raw)
             entries = self.zip.infolist()
@@ -135,20 +139,33 @@ class Parts:
         except DocumentFault:
             self.zip.close()
             raise
+        self.reusable = (cache_xml and len(entries) <= MAX_CACHED_OFFICE_MEMBERS and
+                         sum(4 * len(item.filename) + len(item.extra) + len(item.comment)
+                             for item in entries) <= MAX_CACHED_OFFICE_DIRECTORY_BYTES)
+        self.parsed = {}
+        self.cache_remaining = MAX_CACHED_OFFICE_XML_BYTES if self.reusable else 0
 
     def close(self):
+        self.parsed.clear()
         self.zip.close()
 
     def xml(self, name):
         if name not in self.names:
             fail("missing_document_part")
+        if name in self.parsed:
+            return self.parsed[name]
         try:
             with self.zip.open(name) as part:
-                return ET.parse(part, parser=ET.XMLParser(target=OfficeTree())).getroot()
+                root = ET.parse(part, parser=ET.XMLParser(target=OfficeTree())).getroot()
         except DocumentFault:
             raise
         except (ValueError, UnicodeError, ET.ParseError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError):
             fail("invalid_document_xml")
+        size = self.zip.getinfo(name).file_size
+        if 0 < size <= self.cache_remaining:
+            self.parsed[name] = root
+            self.cache_remaining -= size
+        return root
 
     def relationships(self, base, name):
         result = {}
@@ -171,71 +188,66 @@ def relationship_id(node):
     return next((value for key, value in node.attrib.items() if key.endswith("}id")), None)
 
 
-def office(raw, kind, budget):
-    if raw.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"):
-        fail("encrypted_or_compound_office_unsupported")
-    raw.seek(0)
-    parts = Parts(raw)
-    try:
-        if kind == "docx":
-            document = parts.xml("word/document.xml")
-            if local(document.tag) != "document":
-                fail("invalid_document_xml")
-            body = next((node for node in document if local(node.tag) == "body"), None)
-            if body is None:
-                fail("invalid_document_xml")
-            for index, paragraph in enumerate((n for n in body.iter() if local(n.tag) == "p"), 1):
-                if not budget.add("paragraph", index, text_runs(paragraph, word=True)):
-                    break
-            return "document_body_text; headers_footnotes_comments_images_excluded"
-        if kind == "pptx":
-            root = parts.xml("ppt/presentation.xml")
-            if local(root.tag) != "presentation":
-                fail("invalid_document_xml")
-            links = parts.relationships("ppt", "ppt/_rels/presentation.xml.rels")
-            for index, slide in enumerate((n for n in root.iter() if local(n.tag) == "sldId"), 1):
-                target = links.get(relationship_id(slide))
-                if target is None:
-                    fail("unavailable_slide_relationship")
-                tree = parts.xml(target)
-                text = "\n".join(text_runs(n) for n in tree.iter() if local(n.tag) == "p")
-                if not budget.add("slide", index, text):
-                    break
-            return "slide_text_in_presentation_order; notes_images_excluded"
-        shared = []
-        if "xl/sharedStrings.xml" in parts.names:
-            shared = [text_runs(n) for n in parts.xml("xl/sharedStrings.xml") if local(n.tag) == "si"]
-        root = parts.xml("xl/workbook.xml")
-        if local(root.tag) != "workbook":
+def office(parts, kind, budget):
+    if kind == "docx":
+        document = parts.xml("word/document.xml")
+        if local(document.tag) != "document":
             fail("invalid_document_xml")
-        links = parts.relationships("xl", "xl/_rels/workbook.xml.rels")
-        for index, sheet in enumerate((n for n in root.iter() if local(n.tag) == "sheet"), 1):
-            target = links.get(relationship_id(sheet))
-            if target is None:
-                fail("unavailable_sheet_relationship")
-            cells = []
-            for cell in parts.xml(target).iter():
-                if local(cell.tag) != "c":
-                    continue
-                values = {local(n.tag): n for n in cell}
-                value = values["v"].text or "" if "v" in values else ""
-                if cell.get("t") == "s":
-                    try:
-                        if not value.isdecimal():
-                            fail("invalid_shared_string")
-                        value = shared[int(value)]
-                    except (IndexError, ValueError):
-                        fail("invalid_shared_string")
-                elif cell.get("t") == "inlineStr":
-                    value = text_runs(cell)
-                if "f" in values:
-                    value = "=" + (values["f"].text or "") + (" [cached: " + value + "]" if value else "")
-                cells.append(cell.get("r", "?") + "\t" + value)
-            if not budget.add("sheet", index, "\n".join(cells), name=sheet.get("name", ""), hidden=sheet.get("state") in {"hidden", "veryHidden"}):
+        body = next((node for node in document if local(node.tag) == "body"), None)
+        if body is None:
+            fail("invalid_document_xml")
+        for index, paragraph in enumerate((n for n in body.iter() if local(n.tag) == "p"), 1):
+            if index < budget.unit_offset:
+                continue
+            if not budget.add("paragraph", index, text_runs(paragraph, word=True)):
                 break
-        return "worksheet_cells_in_workbook_order; raw_scalars_cached_formulas; formulas_not_evaluated"
-    finally:
-        parts.close()
+        return "document_body_text; headers_footnotes_comments_images_excluded"
+    if kind == "pptx":
+        root = parts.xml("ppt/presentation.xml")
+        if local(root.tag) != "presentation":
+            fail("invalid_document_xml")
+        links = parts.relationships("ppt", "ppt/_rels/presentation.xml.rels")
+        for index, slide in enumerate((n for n in root.iter() if local(n.tag) == "sldId"), 1):
+            target = links.get(relationship_id(slide))
+            if target is None:
+                fail("unavailable_slide_relationship")
+            tree = parts.xml(target)
+            text = "\n".join(text_runs(n) for n in tree.iter() if local(n.tag) == "p")
+            if not budget.add("slide", index, text):
+                break
+        return "slide_text_in_presentation_order; notes_images_excluded"
+    shared = []
+    if "xl/sharedStrings.xml" in parts.names:
+        shared = [text_runs(n) for n in parts.xml("xl/sharedStrings.xml") if local(n.tag) == "si"]
+    root = parts.xml("xl/workbook.xml")
+    if local(root.tag) != "workbook":
+        fail("invalid_document_xml")
+    links = parts.relationships("xl", "xl/_rels/workbook.xml.rels")
+    for index, sheet in enumerate((n for n in root.iter() if local(n.tag) == "sheet"), 1):
+        target = links.get(relationship_id(sheet))
+        if target is None:
+            fail("unavailable_sheet_relationship")
+        cells = []
+        for cell in parts.xml(target).iter():
+            if local(cell.tag) != "c":
+                continue
+            values = {local(n.tag): n for n in cell}
+            value = values["v"].text or "" if "v" in values else ""
+            if cell.get("t") == "s":
+                try:
+                    if not value.isdecimal():
+                        fail("invalid_shared_string")
+                    value = shared[int(value)]
+                except (IndexError, ValueError):
+                    fail("invalid_shared_string")
+            elif cell.get("t") == "inlineStr":
+                value = text_runs(cell)
+            if "f" in values:
+                value = "=" + (values["f"].text or "") + (" [cached: " + value + "]" if value else "")
+            cells.append(cell.get("r", "?") + "\t" + value)
+        if not budget.add("sheet", index, "\n".join(cells), name=sheet.get("name", ""), hidden=sheet.get("state") in {"hidden", "veryHidden"}):
+            break
+    return "worksheet_cells_in_workbook_order; raw_scalars_cached_formulas; formulas_not_evaluated"
 
 
 def pdf(raw, helper, budget):
@@ -423,8 +435,8 @@ def extract_document(artifact, *, pdf_helper=None, unit_offset=1, text_offset=0)
                                      pdf_helper=pdf_helper, unit_offset=unit_offset, text_offset=text_offset)
 
 
-def extract_document_file(artifact, *, pdf_helper=None, unit_offset=1, text_offset=0):
-    """Parse an exact, already verified seekable spool without copying input to memory."""
+@contextmanager
+def _open_verified_document(artifact):
     if type(artifact) is not VerifiedDownloadFile:
         fail("verified_file_required")
     basename(artifact.name)
@@ -434,13 +446,55 @@ def extract_document_file(artifact, *, pdf_helper=None, unit_offset=1, text_offs
     kind = Path(artifact.name).suffix.lower().lstrip(".")
     if kind not in DOCUMENT_FORMATS:
         fail("unsupported_document_format")
-    budget = Budget(unit_offset, text_offset)
     with os.fdopen(os.dup(artifact.fd), "rb") as file:
         file.seek(0)
+        yield kind, file
+
+
+class OfficeDocument:
+    def __init__(self, artifact, kind, file, *, cache_xml=False):
+        self.artifact, self.kind, self.file = artifact, kind, file
+        self.cache_xml = cache_xml
+        self.parts = None
+
+    @property
+    def reusable(self):
+        return self.parts is not None and self.parts.reusable
+
+    def page(self, *, unit_offset, text_offset):
+        budget = Budget(unit_offset, text_offset)
+        if self.parts is None:
+            if self.file.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"):
+                fail("encrypted_or_compound_office_unsupported")
+            self.file.seek(0)
+            self.parts = Parts(self.file, cache_xml=self.cache_xml)
+        coverage = office(self.parts, OFFICE_FORMATS[self.kind], budget)
+        return bounded_result(self.artifact, self.kind, coverage, budget)
+
+    def close(self):
+        if self.parts is not None:
+            self.parts.close()
+
+
+@contextmanager
+def open_office_document(artifact):
+    """Reuse Office archive metadata and parsed parts from one verified spool."""
+    with _open_verified_document(artifact) as (kind, file):
+        if kind not in OFFICE_FORMATS:
+            fail("unsupported_document_format")
+        with closing(OfficeDocument(artifact, kind, file, cache_xml=True)) as document:
+            yield document
+
+
+def extract_document_file(artifact, *, pdf_helper=None, unit_offset=1, text_offset=0):
+    """Parse an exact, already verified seekable spool without copying input to memory."""
+    with _open_verified_document(artifact) as (kind, file):
+        if kind in OFFICE_FORMATS:
+            with closing(OfficeDocument(artifact, kind, file)) as document:
+                return document.page(unit_offset=unit_offset, text_offset=text_offset)
+        budget = Budget(unit_offset, text_offset)
         if kind == "pdf":
             coverage = pdf(file, pdf_helper, budget)
-        elif kind in OFFICE_FORMATS:
-            coverage = office(file, OFFICE_FORMATS[kind], budget)
         elif kind in LEGACY_WORD_FORMATS:
             coverage = legacy_word(file, kind, budget)
         elif kind in {"html", "htm"}:
