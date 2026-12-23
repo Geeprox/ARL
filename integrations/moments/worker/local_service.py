@@ -230,12 +230,13 @@ class Service:
             if self.clock()-getattr(self,'last_recovery_check',-float('inf'))>=60:
                 self.last_recovery_check=self.clock()
                 self.queue.recover_failed(user_authorized=True)
-        if self.blocked():
-            self.checkpoint('watching_downloads_paused',error_code=self.blocked())
+        blocked=self.blocked()
+        if blocked:
+            self.checkpoint('watching_downloads_paused',error_code=blocked)
             if self.bridge:self.bridge.publish()
             return
         if execute_images and self.config.get('images_enabled') and not worker_running(self.output):
-            self.queue.start(execute=True)
+            self.queue.start(execute=True,include_snapshot=False)
         # Full NAS hash/decode audit is an explicit offline job. Never hold
         # the media lease for a full library scan in the interactive collector.
         q=self.queue._edit();counts={}

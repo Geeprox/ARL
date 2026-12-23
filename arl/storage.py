@@ -264,7 +264,7 @@ class Store:
         """Trusted host work scope, applied before recovery, expiry and claim."""
         if scope is None:
             return "", ()
-        if (type(scope) is not frozenset or len(scope) > 32 or any(
+        if (type(scope) is not frozenset or len(scope) > 96 or any(
                 type(pair) is not tuple or len(pair) != 2 or
                 any(type(value) is not str or not 1 <= len(value) <= 100 for value in pair)
                 for pair in scope)):
@@ -304,6 +304,12 @@ class Store:
                 self.db.execute('DELETE FROM resource_leases')
             else:
                 self.db.execute('DELETE FROM resource_leases WHERE job IN (SELECT id FROM jobs WHERE 1' + clause + ')', values)
+
+    def queued(self, scope):
+        # The platform may add 64 registered callers to the 32 host bindings.
+        clause, values = self._scope_clause(scope)
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM jobs WHERE state='queued'" + clause + " LIMIT 1", values).fetchone() is not None
 
     def running_jobs(self, tool_name):
         with self.lock:

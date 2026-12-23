@@ -28,7 +28,14 @@ those two fields over the same process identity. Only confirmation establishes
 a connected session. `connection.ping` renews it; the default SDK heartbeat is
 10 seconds and the server lease is 30 seconds. On disconnect/restart/expiry,
 repeat discovery and the complete handshake. Close on application shutdown.
-Only valid confirmed sessions appear in ARL's connected-app list.
+Only valid confirmed sessions appear in ARL's connected-app list. Services
+discovered via a separate health probe have their own section. A failed SDK
+icon registration closes the confirmed session before returning the error.
+
+The platform accepts up to 64 dynamic callers in addition to up to 32
+host bindings. Admission still checks the exact caller and tool pair. When
+there are no queued jobs, workers wait for submission or shutdown with a
+two-second fallback check. Delayed work keeps its shorter polling interval.
 
 The local trust boundary is the current OS account plus kernel PID, process
 birth identity and executable identity. A caller-supplied PID is never accepted;

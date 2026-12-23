@@ -45,12 +45,12 @@ struct ApplicationConnectionsView: View {
             TimelineView(.periodic(from: .now, by: 3)) { timeline in
                 let connected = AppRegistration.connected(registry ?? [], at: timeline.date)
                 let fridayRegistration = nasEnabled ? connected.first { $0.id == FridayModelUsage.appID } : nil
-                if connected.isEmpty && applications.isEmpty && !fridayAvailable && namingConnection == nil {
+                if connected.isEmpty {
                     Text(registry == nil ? "尚未检查应用连接" : "暂无已连接应用")
                         .foregroundStyle(.secondary).font(.callout)
                 }
                 VStack(spacing: 3) {
-                    if fridayRegistration != nil || fridayAvailable {
+                    if fridayRegistration != nil {
                         fridayRow(fridayRegistration)
                     }
                     ForEach(connected.filter { !nasEnabled || $0.id != FridayModelUsage.appID }) { app in
@@ -62,6 +62,11 @@ struct ApplicationConnectionsView: View {
                             ConnectionIndicator(ready: true, title: app.name).padding(.trailing, 22)
                         }.padding(.horizontal, 8).frame(minHeight: 52)
                     }
+                    if !applications.isEmpty || namingConnection != nil || (fridayRegistration == nil && fridayAvailable) {
+                        Text("独立模型服务").font(.callout.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+                    }
+                    if fridayRegistration == nil && fridayAvailable { fridayRow(nil) }
                     ForEach(applications) { app in
                         let connection = monitor.snapshot.connection(for: app, at: timeline.date)
                         applicationRow(app.name, id: "nas-application-" + app.id,

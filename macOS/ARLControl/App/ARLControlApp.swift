@@ -13,6 +13,7 @@ final class ControlDelegate: NSObject, NSApplicationDelegate {
     @MainActor func presentControlWindow() {
         NSApp.setActivationPolicy(.regular)
         NSApp.unhide(nil)
+        RuntimeStore.active?.controlPresented = true
         if let window = NSApp.windows.first(where: { $0.title == "ARL" && ($0.isVisible || $0.isMiniaturized) }) {
             pendingWindow = false
             window.deminiaturize(nil)
@@ -115,7 +116,21 @@ private struct ControlRoot: View {
     let bindWindow: (OpenWindowAction) -> Void
     @Environment(\.openWindow) private var openWindow
 
+    // A launch agent can run for weeks without presenting the control window.
+    // Once displayed, keep the view and its drafts alive across hide/show.
     var body: some View {
-        ContentView(store: store).onAppear { bindWindow(openWindow) }
+        Group {
+            if store.controlPresented { ContentView(store: store) }
+            else {
+                Color.clear.frame(minWidth: 760, minHeight: 540)
+                    .task {
+                        while !Task.isCancelled {
+                            await store.refresh(menuOnly: true)
+                            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                        }
+                    }
+            }
+        }
+        .onAppear { bindWindow(openWindow) }
     }
 }

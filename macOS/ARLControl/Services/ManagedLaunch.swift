@@ -6,7 +6,6 @@ import Darwin
 /// A foreground open requests a window from that same managed instance.
 enum ManagedLaunch {
     static let label = "local.arl.runtime"
-    static let windowNotification = "local.arl.control.present-window"
     static var home: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ARL") }
     static var target: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/ARL.app") }
     static var agent: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/" + label + ".plist") }

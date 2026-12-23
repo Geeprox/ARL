@@ -33,6 +33,21 @@ class ApplicationPlatformTests(unittest.TestCase):
         final=s.wait(job,timeout=15);self.assertEqual(final['state'],'succeeded',final)
         self.assertEqual(final['result']['model'],'synthetic-model');self.assertEqual(final['result']['execution_preferences']['reasoning_effort'],'high')
         self.assertEqual(len(self.runtime.workers),8);self.assertEqual(self.runtime.application_platform.concurrency,2)
+    def test_registration_beyond_32_does_not_stop_workers(self):
+        for i in range(33):
+            s=ApplicationSession(self.home,'sdk-'+str(i),'SDK client',[{'id':'summarize','name':'总结','task_kind':'explain','priority':'interactive','package_id':'high'}])
+            self.sessions.append(s);s.register()
+        self.assertEqual(len(self.runtime.work_scope),33)
+        self.assertEqual(s.wait(s.submit('summarize','synthetic'),timeout=12)['state'],'succeeded')
+        self.assertTrue(all(w.is_alive() for w in self.runtime.workers))
+
+    def test_invalid_icon_does_not_leave_confirmed_session(self):
+        s=ApplicationSession(self.home,'invalid-icon','Example',icon={'schema_version':0})
+        self.sessions.append(s)
+        with self.assertRaises(Fault):s.register()
+        self.assertFalse(s.connected)
+        self.assertIsNone(self.runtime.control.apps.live_session(self.runtime.control.apps.entries['invalid-icon']))
+
     def test_no_undeclared_scenario_or_raw_submit_or_other_data_tools(self):
         s=self.session()
         for method,params in [('application.tasks.submit.v1',{'schema_version':1,'session_id':s.client.app_session,'request_id':str(uuid.uuid4()),'scenario_id':'not-declared','input':'synthetic input'}),('submit',{'tool':'codex.text.plan.v1','key':str(uuid.uuid4()),'args':{}}),('mio_notes_search',{})]:

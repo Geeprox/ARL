@@ -124,6 +124,12 @@ struct MomentsBridgeRequest: Sendable {
     var payload: [String: Any] { ["schema": 1, "id": id, "created_at": createdAt, "kind": "refresh"] }
 }
 enum MomentsBridge {
+    // The Python viewer emits microseconds. Native clients also send whole seconds.
+    static func requestDate(_ value: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        if value.contains(".") { format.formatOptions.insert(.withFractionalSeconds) }
+        return format.date(from: value)
+    }
     static func directory(_ url: URL, under root: URL) throws {
         guard url.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/"), !MomentsFiles.isLink(root) else { throw MomentsFault(code: "bridge_scope") }
         var cursor = root
@@ -177,7 +183,7 @@ enum MomentsBridge {
                   let id = value["id"] as? String, UUID(uuidString: id) != nil,
                   file == manual || file.lastPathComponent == id + ".json",
                   let created = value["created_at"] as? String,
-                  let date = ISO8601DateFormatter().date(from: created), Date().timeIntervalSince(date) >= -30, Date().timeIntervalSince(date) <= 600 else { continue }
+                  let date = requestDate(created), (-30...600).contains(Date().timeIntervalSince(date)) else { continue }
             let target = home.appendingPathComponent("requests/" + id + ".json")
             let reply = home.appendingPathComponent("responses/" + id + ".json")
             if fm.fileExists(atPath: target.path) || fm.fileExists(atPath: reply.path) { continue }

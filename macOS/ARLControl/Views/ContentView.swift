@@ -44,7 +44,7 @@ struct ContentView: View {
         .task {
             await store.refresh()
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(Self.windowVisible ? 5 : 15))
                 guard !Task.isCancelled else { break }
                 guard autoRefresh else { continue }
                 await store.refresh(menuOnly: !Self.windowVisible)

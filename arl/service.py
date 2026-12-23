@@ -200,6 +200,8 @@ class Runtime:
                  identity_verifier=None, shutdown_grace=35, execute_jobs=True, resources=None, modules=None, admission=None, research=None, codex_research=None, capture=None, host_attachment=None, service_portal=None, priority_authority=None, codex_service=None, work_scope=None, application_catalog=None, messages_receive_transport=None):
         self.home = private_home(home)
         Store._scope_clause(work_scope)
+        if work_scope is not None and len(work_scope) > 32:
+            raise Fault("invalid_work_scope")
         self.work_scope = work_scope
         self.codex_service = codex_service
         self.start_delay = start_delay
@@ -526,16 +528,25 @@ class Runtime:
         while not self.stopping.is_set():
             platform = getattr(self, 'application_platform', None)
             if platform is not None and self.codex_service is not None:
-                if time.monotonic()-platform.last_settings >= 5: platform.refresh_settings()
+                # Clear before checking the persistent queue under its writer lock.
+                # A concurrent submit either shows up here or wakes the wait.
                 with self.store.lock:
-                    active = self.store.running_jobs(self.codex_service.name)
-                    row = self.store.claim(scope=self.work_scope) if active < platform.concurrency else None
+                    self.job_signal.clear()
+                    if self.stopping.is_set(): return
+                    if time.monotonic()-platform.last_settings >= 5: platform.refresh_settings()
+                    scope = self.work_scope
+                    pending = self.store.queued(scope)
+                    available = pending and self.store.running_jobs(self.codex_service.name) < platform.concurrency
+                    row = self.store.claim(scope=scope) if available else None
+                if not row:
+                    self.job_signal.wait(0.1 if pending else 2)
+                    continue
             else:
                 row = self.store.claim(scope=self.work_scope) if self.work_scope is not None else self.store.claim()
-            if not row:
-                self.job_signal.wait(0.1)
-                self.job_signal.clear()
-                continue
+                if not row:
+                    self.job_signal.wait(0.1)
+                    self.job_signal.clear()
+                    continue
             tool = self.tools.get(row["tool"])
             research_engine = (self.capture if self.capture is not None and row['tool'] == CAPTURE_NAME
                                else self.research_engines.get(row["tool"]))
@@ -623,6 +634,7 @@ class Runtime:
             finally:
                 if row.get('schedule_v1'):
                     priorities.release_lease(self.store,row)
+                if platform is not None: self.job_signal.set()
 
     def run(self):
         os.umask(0o077)

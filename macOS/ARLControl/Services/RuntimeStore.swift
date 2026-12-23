@@ -6,6 +6,7 @@ import ARLCredentialOnboarding
 @MainActor @Observable
 final class RuntimeStore {
     static weak var active: RuntimeStore?
+    var controlPresented = !CommandLine.arguments.contains("--background")
     let moments: MomentsController
     private(set) var snapshot: RuntimeSnapshot?
     private(set) var runtimeDescription: MetadataFeature<ARLJSON> = .unsupported

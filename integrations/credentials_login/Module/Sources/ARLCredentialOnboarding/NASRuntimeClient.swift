@@ -128,7 +128,8 @@ private final class NASOwnedPipe: @unchecked Sendable {
     private func verify() throws {
         guard !stateLock.withLock({ stopped }) else { throw CancellationError() }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw NASRuntimeFailure.expired }
-        try gate.verify()
+        // The native metadata reader already enters this same gate synchronously.
+        if (repository as? LoginKeychainRepository)?.verifies(gate) != true { try gate.verify() }
         guard let metadata = try repository.metadata(.nasSMB),
               NASCredentialIdentity(metadata) == identity else { throw CredentialError.staleReference }
         guard !stateLock.withLock({ stopped }), ProcessInfo.processInfo.systemUptime < deadline else { throw CancellationError() }

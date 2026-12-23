@@ -133,16 +133,15 @@ private final class VerifiedLoginImage: @unchecked Sendable {
     func check(_ deployment: LoginCredentialDeployment, full: () throws -> Void) throws {
         try lock.withLock {
             let now = ProcessInfo.processInfo.systemUptime
-            if let (prior, watch, expires, _) = proof, prior == deployment, now < expires, watch.unchanged {
+            if let (prior, watch, expires, _) = proof, prior == deployment, now < expires {
                 var running: SecCode?, rule: SecRequirement?
                 guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
                       SecRequirementCreateWithString(deployment.designatedRequirement as CFString, [], &rule) == errSecSuccess,
-                      let rule, SecCodeCheckValidity(running, [], rule) == errSecSuccess,
-                      watch.unchanged else {
+                      let rule, SecCodeCheckValidity(running, [], rule) == errSecSuccess else {
                     proof = nil
                     throw CredentialError.identityMismatch
                 }
-                return
+                if watch.unchanged { return }
             }
             proof = nil
             let watch = deployment.bundleURL == Bundle.main.bundleURL ? BundleChangeMonitor(deployment.bundleURL) : nil
@@ -155,79 +154,50 @@ private final class VerifiedLoginImage: @unchecked Sendable {
     }
 }
 
-// Register before verification. A synchronous, nonblocking queue read avoids the
-// delivery lag of async filesystem callbacks. Unsupported trees use full checks.
+// Keep metadata, never descriptors. Check the directory entries too, so an
+// insert, removal or replacement invalidates the prior static code proof.
 final class BundleChangeMonitor {
-    private let queue = kqueue()
-    private var descriptors: [Int32: stat] = [:]
-    private var invalid = false
-    private var rootIdentity = stat()
-    private let path: String
-
-    init?(_ root: URL) {
-        path = root.path
-        guard queue >= 0, fcntl(queue, F_SETFD, FD_CLOEXEC) == 0,
-              lstat(path, &rootIdentity) == 0, rootIdentity.st_mode & S_IFMT == S_IFDIR else { return nil }
-        var limits = rlimit()
-        guard getrlimit(RLIMIT_NOFILE, &limits) == 0 else { return nil }
-        // launchd may start GUI processes with a 256 soft limit. Keep space for
-        // sockets and never raise the hard limit or alter other processes.
-        if limits.rlim_cur < 8192 {
-            limits.rlim_cur = min(8192, limits.rlim_max)
-            guard limits.rlim_cur >= 8192, setrlimit(RLIMIT_NOFILE, &limits) == 0 else { return nil }
+    private struct Entry {
+        let path: [CChar]
+        let original: stat
+        init?(_ url: URL, device: dev_t) {
+            path = url.path.utf8CString.map { $0 }
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_dev == device,
+                  info.st_mode & S_IFMT == S_IFDIR || (info.st_mode & S_IFMT == S_IFREG && info.st_nlink == 1)
+            else { return nil }
+            original = info
         }
-        guard observe(root), unchanged else { return nil }
+        var matches: Bool {
+            var current = stat()
+            return lstat(path, &current) == 0 && current.st_dev == original.st_dev &&
+                current.st_ino == original.st_ino && current.st_gen == original.st_gen &&
+                current.st_ctimespec.tv_sec == original.st_ctimespec.tv_sec &&
+                current.st_ctimespec.tv_nsec == original.st_ctimespec.tv_nsec &&
+                current.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec &&
+                current.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec &&
+                current.st_size == original.st_size && current.st_mode == original.st_mode &&
+                current.st_uid == original.st_uid && current.st_gid == original.st_gid &&
+                current.st_nlink == original.st_nlink && current.st_flags == original.st_flags
+        }
     }
-    private func observe(_ url: URL) -> Bool {
-        guard descriptors.count < 6144 else { return false }
-        let original = open(url.path, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW)
-        guard original >= 0 else { return false }
-        // Preserve low descriptor numbers for libraries using select(2).
-        let fd = fcntl(original, F_DUPFD_CLOEXEC, 1024)
-        close(original)
-        guard fd >= 0 else { return false }
+    private var entries: [Entry] = []
+    init?(_ root: URL) {
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_dev == rootIdentity.st_dev else { close(fd); return false }
-        descriptors[fd] = info
-        let events = NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK | NOTE_RENAME | NOTE_REVOKE
-        var change = kevent(ident: UInt(fd), filter: Int16(EVFILT_VNODE), flags: UInt16(EV_ADD | EV_CLEAR),
-                            fflags: UInt32(events), data: 0, udata: nil)
-        guard kevent(queue, &change, 1, nil, 0, nil) == 0 else { return false }
-        if info.st_mode & S_IFMT == S_IFREG { return true }
-        guard info.st_mode & S_IFMT == S_IFDIR,
-              let children = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+        guard lstat(root.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              collect(root, device: info.st_dev), unchanged else { return nil }
+    }
+    private func collect(_ url: URL, device: dev_t) -> Bool {
+        guard entries.count < 16384, let entry = Entry(url, device: device) else { return false }
+        entries.append(entry)
+        if entry.original.st_mode & S_IFMT == S_IFREG { return true }
+        guard let children = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
         else { return false }
-        return children.allSatisfy(observe)
+        return children.allSatisfy { collect($0, device: device) }
     }
     var unchanged: Bool {
-        guard !invalid else { return false }
-        invalid = !checkEvents()
-        return !invalid
-    }
-    private func checkEvents() -> Bool {
-        var event = kevent(), timeout = timespec(), current = stat()
-        guard lstat(path, &current) == 0, current.st_dev == rootIdentity.st_dev,
-              current.st_ino == rootIdentity.st_ino else { return false }
-        // Reading or mapping signed files can itself deliver NOTE_ATTRIB for
-        // atime. Permit only that case, never a write or a changed ctime.
-        for _ in 0...descriptors.count {
-            let count = kevent(queue, nil, 0, &event, 1, &timeout)
-            if count == 0 { return true }
-            guard count == 1, event.flags & UInt16(EV_ERROR | EV_EOF) == 0,
-                  event.fflags == NOTE_ATTRIB, let fd = Int32(exactly: event.ident),
-                  let before = descriptors[fd], fstat(fd, &current) == 0,
-                  before.st_ctimespec.tv_sec == current.st_ctimespec.tv_sec,
-                  before.st_ctimespec.tv_nsec == current.st_ctimespec.tv_nsec,
-                  before.st_mtimespec.tv_sec == current.st_mtimespec.tv_sec,
-                  before.st_mtimespec.tv_nsec == current.st_mtimespec.tv_nsec,
-                  before.st_mode == current.st_mode, before.st_size == current.st_size,
-                  before.st_flags == current.st_flags, before.st_uid == current.st_uid,
-                  before.st_gid == current.st_gid else { return false }
-        }
-        return false
-    }
-    deinit {
-        if queue >= 0 { close(queue) }
-        for fd in descriptors.keys { close(fd) }
+        if entries.isEmpty { return false }
+        guard entries.allSatisfy(\.matches) else { entries.removeAll(); return false }
+        return true
     }
 }

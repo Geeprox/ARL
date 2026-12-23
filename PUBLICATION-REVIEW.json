@@ -403,7 +403,7 @@
     },
     {
       "path": "docs/RUNTIME-SUPERVISION.md",
-      "sha256": "179610f77d62d700227fe5a78e436d1e94290d7cff36cb0debb68f029b5d53b3",
+      "sha256": "c256bedd596668339999c7540e986d04ea385940ffb981734321b0939c00b510",
       "categories": {
         "private_app_reference": "The documentation names the existing Friday integration when describing window visibility. No user data or deployment details."
       }
@@ -683,7 +683,7 @@
     },
     {
       "path": "integrations/moments/worker/local_service.py",
-      "sha256": "13d6ed4876cb87eb31379b2c9a312c86c137f2f9c6f012dae5cb813be4fa424e",
+      "sha256": "a2fb4b9c38a47f7ba080c9ed3f8eb270fca0465a1d2e8023e3f6b5160a910f89",
       "categories": {
         "local_hostname": "Logger namespace moments.local, not a network endpoint."
       }
@@ -873,14 +873,14 @@
     },
     {
       "path": "macOS/ARLControl/Moments/MomentsController.swift",
-      "sha256": "0507bda36e53a6266fc8170772e95575e7121e0d2890947827cb98a404044c9a",
+      "sha256": "39ac923342ba2fae78f43cf60bb8a5e4d90b0a8b46129545011154846454bed9",
       "categories": {
         "private_app_reference": "Friday is the documented archive subdirectory format; no account, host or archive content."
       }
     },
     {
       "path": "macOS/ARLControl/Moments/MomentsFiles.swift",
-      "sha256": "df7c7636c792779486eee625dd497f43b7389cdd512d6eb0f2c4e93b4df0228b",
+      "sha256": "8b0bef659285f0f1b0ec8c39153b1f29b635ce6a9c9caa1407e78608312ed077",
       "categories": {
         "private_app_reference": "Intentional integration module, fixture, test or documentation names; no operational state."
       }
@@ -1027,7 +1027,7 @@
     },
     {
       "path": "tests/Moments/BridgeTests.swift",
-      "sha256": "fae5a31fcf4f5ed9ec8cce6847e39160391438bd941ad29832dfb6c3893e4498",
+      "sha256": "69644283d1d40e5c2d4c7e42bd3a3b5a2bcf1c1aa206e5668527758dcd24ca2a",
       "categories": {
         "private_app_reference": "Intentional integration module, fixture, test or documentation names; no operational state."
       }

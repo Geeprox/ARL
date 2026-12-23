@@ -170,6 +170,12 @@ final class MomentsController {
         return q["halted"] as? Bool == true || q["risk_control_suspected"] as? Bool == true
             || FileManager.default.fileExists(atPath: archive.appendingPathComponent("data/.local-service.stop").path)
     }
+    // Do not materialize the per-asset map just to read two status fields.
+    private struct BridgeSummary: Decodable {
+        struct Confirmation: Decodable {}
+        let image_resume_confirmation: Confirmation?
+        let download_block_reason: String?
+    }
     @ObservationIgnored private var previousQueue: String?
     private func tick() async {
         guard available, !closing, let configuration else { return }
@@ -189,9 +195,9 @@ final class MomentsController {
             remainingImages = (counts["queued"] ?? 0) + (counts["attempted"] ?? 0) + (counts["downloading"] ?? 0)
             failedImages = counts["failed"] ?? 0
         }
-        let bridge = MomentsFiles.json(home.appendingPathComponent("bridge-status.json"))
-        canReconfirmImages=bridge["image_resume_confirmation"] is [String:Any]
-        let downloadCode = bridge["download_block_reason"] as? String
+        let bridge = try? JSONDecoder().decode(BridgeSummary.self, from: Data(contentsOf: home.appendingPathComponent("bridge-status.json")))
+        canReconfirmImages = bridge?.image_resume_confirmation != nil
+        let downloadCode = bridge?.download_block_reason
             ?? (status["phase"] as? String == "watching_downloads_paused" ? status["error_code"] as? String : nil)
         imageDownloadIssue = downloadCode == "image_authorization_or_global_stop"
             ? "图片下载已暂停：下载授权需要重新确认，待下载图片暂未继续。"
@@ -241,13 +247,21 @@ final class MomentsController {
         guard configuration.collecting,
               !FileManager.default.fileExists(atPath: archive.appendingPathComponent("data/.local-service.stop").path) else { return }
         var refreshRequests = [MomentsBridgeRequest]()
+        let mount = mountedNAS, bridgeHome = home
         do {
-            let mount = mountedNAS, bridgeHome = home
             refreshRequests = try await Task.detached(priority: .utility) {
                 try mount?.validate()
                 return try MomentsBridge.poll(root: mount?.root, home: bridgeHome)
             }.value
-        } catch { /* A disconnected NAS cannot block local capture. */ }
+        } catch {
+            // Retry the connection even when the archive did not change.
+            if let mount, mountedNAS === mount, !syncing {
+                mountedNAS = nil
+                syncedArchiveIdentity = nil
+                nasError = "备份连接中断，正在等待重连。"
+            }
+            refreshRequests = (try? MomentsBridge.poll(root: nil, home: bridgeHome)) ?? []
+        }
         guard !closing, !Task.isCancelled else { return }
         busy = true; defer { busy = false }
         do {

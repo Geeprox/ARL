@@ -207,6 +207,7 @@ struct StatusMenu: View {
         SettingsLink { Text("偏好设置") }
         Divider()
         Button("退出 ARL") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+            .task { await store.refresh(menuOnly: true) }
     }
 }
 

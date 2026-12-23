@@ -5,6 +5,10 @@ import Security
 /// No search-list fallback, import, automatic overwrite, repair or uncertain-operation retry.
 final class LoginKeychainRepository: CredentialRepository, @unchecked Sendable {
     private struct VerifiedItem { let native: Any; let label: String }
+    func verifies(_ other: any DeploymentGate) -> Bool {
+        guard let a = gate as? NativeLoginDeploymentGate, let b = other as? NativeLoginDeploymentGate else { return false }
+        return a.deployment == b.deployment
+    }
     private let gate: any DeploymentGate
     private let calls: any LoginItemCalls
     private let environment: any LoginEnvironment

@@ -114,6 +114,12 @@ def _valid_existing(output, record):
     return existing_valid(output, record)
 
 
+def _identity(path):
+    try:st=path.stat()
+    except FileNotFoundError:return None
+    return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns
+
+
 def _referenced(output):
     document = load_json(output / 'moments.json', {'posts': []})
     result = set()
@@ -195,6 +201,17 @@ class Queue:
         self._thread = None
         self._enabled = False
         self._stage = 'idle'
+
+    def _references(self):
+        # Only asset IDs are retained. A new export replaces the entire set.
+        path=self.output/'moments.json'
+        key=_identity(path)
+        cached=getattr(self,'_reference_cache',None)
+        if cached and key is not None and key==cached[0]:return cached[1]
+        ids=_referenced(self.output)
+        if key==_identity(path):
+            self._reference_cache=key,ids
+        return ids
 
     def _edit(self, change=None):
         with self._mutex, (self.output / '.image-queue.lock').open('a') as lock:
@@ -385,9 +402,10 @@ class Queue:
             grant['stop_fingerprint']=current_stop
             grant.setdefault('safe_recovery_authorized_at',now())
             atomic_json(self.output/'private/image-resume.json',grant)
+            if not any(item.get('status')=='failed' for item in data['assets'].values()):return result
             locators=load_json(self.output/'private/locators.json',{}).get('assets',{})
             states=load_json(self.output/'media-state.json',{'assets':{}}).get('assets',{})
-            referenced=_referenced(self.output)
+            referenced=self._references()
             def update(queue):
                 for asset,item in queue['assets'].items():
                     if item.get('status')!='failed' or asset not in referenced:continue
@@ -425,7 +443,7 @@ class Queue:
         if any(not isinstance(x, str) or re.fullmatch(r'[A-Za-z0-9:_-]{1,200}', x) is None
                for x in asset_ids):
             raise ValueError('invalid_asset_id')
-        referenced = _referenced(self.output)
+        referenced = self._references()
         locators = load_json(self.output / 'private/locators.json', {}).get('assets', {})
         state = load_json(self.output / 'media-state.json', {'assets': {}})['assets']
         # Hash existing files outside the queue mutex. The worker independently
@@ -476,7 +494,7 @@ class Queue:
         self._edit(update);self._wake.set()
         return result
 
-    def start(self, *, execute=False):
+    def start(self, *, execute=False, include_snapshot=True):
         if execute is not True:return self.snapshot()
         with self._mutex:
             if self._stop.is_set():raise ValueError('queue_closed')
@@ -484,9 +502,28 @@ class Queue:
                 self._enabled = True
                 self._thread = threading.Thread(target=self._worker, name='moments-image-queue', daemon=True)
                 self._thread.start()
-        return self.snapshot()
+        if include_snapshot:return self.snapshot()
+
+    def _snapshot_key(self):
+        media = self.output / 'media'
+        if media.is_symlink() or self.output.resolve() != self.output:
+            return None
+        return _identity(self.path), _identity(self.output / 'media-state.json'), _identity(media)
 
     def snapshot(self):
+        # This is a display projection only. Never use it to admit a download.
+        key = self._snapshot_key()
+        cached = getattr(self, '_snapshot_cache', None)
+        if key is not None and cached and key == cached[0]:
+            result = cached[1]
+        else:
+            result = self._project_snapshot(key)
+        return {**result, 'counts': result['counts'].copy(),
+                'assets': {name: item.copy() for name, item in result['assets'].items()},
+                'enabled': self._enabled and not self._stop.is_set(),
+                'stage': 'halted' if result['halted'] else self._stage}
+
+    def _project_snapshot(self, key):
         data = self._edit()
         states = load_json(self.output / 'media-state.json', {'assets': {}}).get('assets', {})
         assets = {};counts = {key: 0 for key in ('queued', 'downloaded', 'failed', 'unsupported', 'skipped')}
@@ -496,16 +533,21 @@ class Queue:
             counts['queued' if status == 'downloading' else status] = counts.get('queued' if status == 'downloading' else status, 0) + 1
             safe = {'status': status}
             path = _safe_path(states.get(asset, {}).get('local_path'))
+            # Directory metadata covers changes to direct children only.
+            if path and (len(Path(path).parts) != 2 or (self.output / path).is_symlink()):
+                key = None
             if (path and (self.output / path).resolve().is_relative_to(self.output)
                     and status in ('downloaded', 'skipped')):
                 safe['local_path'] = path
                 safe['backup_status'] = states.get(asset,{}).get('status',status)
             if record.get('error_code'):safe['error_code'] = record['error_code']
             assets[asset] = safe
-        return {'enabled': self._enabled and not self._stop.is_set(), 'halted': bool(data['halted']),
-                'error_code': data.get('error_code'), 'stage': 'halted' if data['halted'] else self._stage,
+        result = {'halted': bool(data['halted']), 'error_code': data.get('error_code'),
                 'counts': counts, 'assets': assets, 'network_attempts': data.get('network_attempts', 0),
                 'risk_control_suspected': bool(data.get('risk_control_suspected'))}
+        if key is not None and key == self._snapshot_key():
+            self._snapshot_cache = key, result
+        return result
 
     def request_stop(self):
         self._stop.set();self._wake.set()
@@ -530,7 +572,12 @@ class Queue:
                             if item.get('status') == 'attempted':
                                 item.update(status='failed', error_code='interrupted_image_attempt', updated_at=now())
                     self._edit(failed);self._halt('interrupted_image_attempt');return
+                idle_key=None
                 while not self._stop.is_set():
+                    key=_identity(self.path)
+                    if key is not None and key==idle_key and not self._global_stop():
+                        self._wake.wait(0.5);self._wake.clear();continue
+                    idle_key=None
                     data = self._edit()
                     if data['halted']:return
                     code = self._global_stop()
@@ -538,7 +585,7 @@ class Queue:
                     if (self.output / '.video-pipeline.active').exists():
                         self._stage = 'waiting_for_videos';self._stop.wait(0.5);continue
                     if not any(v['status'] in ('queued', 'downloading') for v in data['assets'].values()):
-                        self._stage = 'idle';self._wake.wait(0.5);self._wake.clear();continue
+                        idle_key=key;self._stage='idle';self._wake.wait(0.5);self._wake.clear();continue
                     video_end=load_json(self.output/'video-batch.json',{}).get('finished_at')
                     try:video_ready=dt.datetime.fromisoformat(video_end.replace('Z','+00:00')).timestamp()+15 if video_end else 0
                     except (TypeError,ValueError,AttributeError):video_ready=0

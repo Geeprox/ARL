@@ -17,11 +17,18 @@ class ApplicationSession:
         self._lock=threading.RLock();self._stop=threading.Event();self._thread=None
     def register(self):
         with self._lock:
+            self.connected=False;self.accepted=[]
             # Discovery uses the published read-only identity, not a task grant.
             Client(self.client.home,'settings').connect(timeout=5)
             self.accepted=self.client.open_app_session(self.name,('codex.text.plan.v1',) if self.scenarios else (),self.icon_ref,self.version,scenarios=self.scenarios)
             if self.icon is not None:
-                self.client.rpc('application.icon.register.v1',{'schema_version':1,'session_id':self.client.app_session,'icon':self.icon})
+                try:
+                    self.client.rpc('application.icon.register.v1',{'schema_version':1,'session_id':self.client.app_session,'icon':self.icon})
+                except (Fault,OSError):
+                    self.accepted=[]
+                    try:self.client.close_app_session()
+                    except (Fault,OSError):pass
+                    raise
             self.connected=True;self.error=None
             return list(self.accepted)
     def start(self):
@@ -46,7 +53,7 @@ class ApplicationSession:
         with self._lock:
             try:self.client.close_app_session()
             except (Fault,OSError):pass
-            self.connected=False
+            self.connected=False;self.accepted=[]
     def submit(self,scenario_id,text,*,request_id=None):
         with self._lock:
             if not self.connected:self.register()

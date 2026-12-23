@@ -12,6 +12,18 @@ class RefreshTests(unittest.TestCase):
   def refresh(_):self.calls+=1;return {'at':now(),'latest_post_at':now(),'posts_after':2,'new_posts':1}
   self.s=Service({'output':str(self.data),'sns_db':str(source),'bridge_home':str(self.home),'images_enabled':True},refresh_runner=refresh)
  def tearDown(self):self.s.close();self.tmp.cleanup()
+ def test_snapshot_refreshes_on_queue_media_or_path_change(self):
+  media=self.data/'media';media.mkdir(exist_ok=True)
+  queue=self.s.queue
+  queue._edit(lambda q:q['assets'].update(a={'status':'downloaded'}))
+  self.assertNotIn('local_path',queue.snapshot()['assets']['a'])
+  atomic_json(self.data/'media-state.json',{'assets':{'a':{'local_path':'media/a.jpg'}}})
+  queue.snapshot()['assets']['a'].clear()
+  self.assertEqual(queue.snapshot()['assets']['a']['local_path'],'media/a.jpg')
+  (media/'a.jpg').symlink_to(self.root/'outside.jpg')
+  self.assertNotIn('local_path',queue.snapshot()['assets']['a'])
+  queue._edit(lambda q:q['assets'].clear())
+  self.assertEqual(queue.snapshot()['assets'],{})
  def test_download_halt_preserved_but_local_export_runs(self):
   with patch.object(self.s,'viewer'),patch.object(self.s.queue,'start') as start:
    self.s.tick();self.assertEqual(self.calls,1);start.assert_not_called()
@@ -69,6 +81,14 @@ class SafeRecoveryTests(unittest.TestCase):
   atomic_json(self.output/'media-state.json',{'assets':{'fixture':{'status':'failed','error_code':'http_400'}}})
   self.q._edit(lambda value:value['assets'].update(fixture={'status':'failed','error_code':'http_400'}))
  def tearDown(self):self.q.close();self.tmp.cleanup()
+ def test_references_refresh_after_atomic_replacement(self):
+  with patch('async_media._referenced',wraps=__import__('async_media')._referenced) as read:
+   self.assertEqual(self.q._references(),{'fixture'})
+   self.assertEqual(self.q._references(),{'fixture'})
+   self.assertEqual(read.call_count,1)
+   atomic_json(self.output/'moments.json',{'posts':[]})
+   self.assertEqual(self.q._references(),set())
+   self.assertEqual(read.call_count,2)
  def test_old_400_baseline_is_offline_and_only_changed_locator_qualifies(self):
   with patch('async_media.fetch_once',side_effect=AssertionError('unexpected network')):
    self.assertTrue(self.q.recover_failed()['blocked'])

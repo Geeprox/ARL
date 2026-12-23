@@ -25,6 +25,16 @@ import Foundation
   try MomentsFiles.writeJSON(["schema":1,"id":evil,"created_at":ISO8601DateFormatter().string(from:Date()),"kind":"images","asset_ids":["https://bad.test/"]],box.appendingPathComponent("requests/"+evil+".json"))
   assert((try? MomentsBridge.poll(root:nas,home:home).isEmpty) == true)
   assert(!fm.fileExists(atPath:home.appendingPathComponent("requests/"+evil+".json").path))
+  let manual = home.appendingPathComponent("manual-refresh.json")
+  for age in [601, -31, 0] {
+   let timestamp = ISO8601DateFormatter().string(from:Date().addingTimeInterval(-Double(age)))
+   let fractional = String(timestamp.dropLast()) + ".591310Z"
+   try MomentsFiles.writeJSON(["id":id,"created_at":fractional,"kind":"refresh"],manual)
+   let local = try MomentsBridge.poll(root:nil,home:home)
+   assert(local.map(\.id) == (age == 0 ? [id] : []))
+   try MomentsBridge.captured(local,home:home)
+  }
+  assert(!fm.fileExists(atPath:manual.path))
   print("PASS: refresh waits for native capture, idempotent mailbox, completion relay, URL rejection")
  }
 }
