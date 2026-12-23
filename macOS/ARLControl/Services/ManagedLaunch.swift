@@ -11,7 +11,37 @@ enum ManagedLaunch {
     static var target: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/ARL.app") }
     static var agent: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/" + label + ".plist") }
     static var job: String { "gui/\(getuid())/" + label }
-    static var request: URL { home.appendingPathComponent("present-window.json") }
+    static let request = home.appendingPathComponent("present-window.json")
+    private static var quitMarker: URL { home.appendingPathComponent("quit-session") }
+    private static var bootSession: Data? {
+        var bytes = [CChar](repeating: 0, count: 64)
+        var length = bytes.count
+        guard sysctlbyname("kern.bootsessionuuid", &bytes, &length, nil, 0) == 0,
+              let uuid = UUID(uuidString: String(cString: bytes)) else { return nil }
+        return Data(uuid.uuidString.utf8)
+    }
+    // The signed updater owns this lock throughout drain, maintenance and rollback.
+    private static var installing: Bool {
+        let fd = open(home.appendingPathComponent("runtime/unified-migrations/lock").path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+    static func rememberQuit() {
+        guard installedAgentValid(), !installing, let bootSession else { return }
+        try? bootSession.write(to: quitMarker, options: .atomic)
+    }
+    static func shouldStayStopped(background: Bool, session: Data?, marker: Data?, updating: Bool) -> Bool {
+        background && !updating && session != nil && session == marker
+    }
+    static func suppressRestart(_ args: [String]) -> Bool {
+        guard Bundle.main.bundleURL.standardizedFileURL == target.standardizedFileURL,
+              FileManager.default.fileExists(atPath: quitMarker.path) else { return false }
+        if shouldStayStopped(background: args.contains("--background"), session: bootSession,
+                             marker: try? Data(contentsOf: quitMarker), updating: installing) { return true }
+        try? FileManager.default.removeItem(at: quitMarker)
+        return false
+    }
     static func validAgent(_ data: Data, executable: String) -> Bool {
         guard let p = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String:Any],
               p["Label"] as? String == label,

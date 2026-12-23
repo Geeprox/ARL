@@ -11,6 +11,7 @@ struct ApplicationConnectionsView: View {
     @State private var fridayAvailable = false
     @State private var fridayGeneration = UUID()
     @State private var naming: NamingConnection?
+    @State private var visible = false
     @State private var fridaySaving = false
 
     private enum Selection: Identifiable {
@@ -83,15 +84,22 @@ struct ApplicationConnectionsView: View {
                 }
             }
         }
-        .task(id: controlDirectory) {
-            guard nasEnabled else { return }
+        .onAppear { visible = ContentView.windowVisible }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+            visible = ContentView.windowVisible
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            visible = ContentView.windowVisible
+        }
+        .task(id: visible ? controlDirectory : nil) {
+            guard visible, nasEnabled else { return }
             let path = controlDirectory
             await monitor.monitor(path) { found in
                 if controlDirectory == path { controlDirectory = found }
             }
         }
-        .task {
-            guard nasEnabled else { return }
+        .task(id: visible) {
+            guard visible, nasEnabled else { return }
             while !Task.isCancelled {
                 if !fridaySaving {
                     let generation = fridayGeneration
@@ -105,8 +113,8 @@ struct ApplicationConnectionsView: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
-        .task(id: controlDirectory) {
-            guard nasEnabled, !controlDirectory.isEmpty else { return }
+        .task(id: visible ? controlDirectory : nil) {
+            guard visible, nasEnabled, !controlDirectory.isEmpty else { return }
             let path = controlDirectory
             guard let database = NamingModelUsage.database(for: path) else { return }
             while !Task.isCancelled {

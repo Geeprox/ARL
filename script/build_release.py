@@ -360,14 +360,14 @@ def commands(ctx):
     steps = [ctx['nas_packager'].document_compile_step(out,ctx['tools']['swiftc'],ctx['sdk'],target), {'name':'compression', 'seconds':30, 'argv':[ctx['tools']['clang'], '-isysroot',ctx['sdk'],
               '-target',target,'-c',str(ROOT/recipe['compression_c']),'-I',str((ROOT/recipe['compression_header']).parent),
               '-o',str(sdk_dir/'FlyAICompression.o')]}]
-    for name, seconds in [('ARLCredentialOnboarding',120),('ARLCredentialHostCore',60)]:
-        steps.append({'name':name,'seconds':seconds,'argv':common+['-parse-as-library','-whole-module-optimization',
+    for name, seconds in [('ARLCredentialOnboarding',360),('ARLCredentialHostCore',120)]:
+        steps.append({'name':name,'seconds':seconds,'argv':common+['-Osize','-parse-as-library','-whole-module-optimization',
             '-emit-module','-emit-object','-I',str(sdk_dir),'-Xcc',module_map,'-module-name',name,
             '-emit-module-path',str(sdk_dir/(name+'.swiftmodule')),
             *[str(ROOT/r) for r in recipe['source_groups'][name]],'-o',str(sdk_dir/(name+'.o'))]})
     steps.append({'name':'archive_SDK','seconds':15,'argv':[ctx['tools']['ar'],'rcs',str(sdk_dir/'libARLCredentialHostCore.a'),
         *[str(sdk_dir/(n+'.o')) for n in ('ARLCredentialOnboarding','ARLCredentialHostCore','FlyAICompression')]]})
-    steps.append({'name':'Control_complete_link','seconds':300,'argv':common+['-I',str(sdk_dir),'-L',str(sdk_dir),
+    steps.append({'name':'Control_complete_link','seconds':600,'argv':common+['-Osize','-whole-module-optimization','-I',str(sdk_dir),'-L',str(sdk_dir),
         '-lARLCredentialHostCore','-lz','-lsqlite3','-Xcc',module_map,
         *[str(ROOT/r) for r in recipe['source_groups']['Control_complete_link']],'-o',str(out/'package/ARL.app/Contents/MacOS/ARL')]})
     steps.append({'name':'PackageInspector','seconds':30,'argv':common+['-parse-as-library',str(ROOT/'script/ReleasePackageInspector.swift'),

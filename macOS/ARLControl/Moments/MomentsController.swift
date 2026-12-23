@@ -105,11 +105,12 @@ final class MomentsController {
     func attachNAS(_ owner: (any NASArchivePickerOwner)?) { nasOwner = owner }
     func selectNAS(_ destination: NASArchiveDestination) {
         guard available, configuration != nil, !syncing else { return }
+        let previous = configuration
         configuration?.nasDestination = destination
         configuration?.nasDisplayPath = destination.displayPath
         configuration?.nasBookmark = nil
-        do { try save(); nasError = nil; lastSyncAt = .distantPast; syncedArchiveIdentity = nil }
-        catch { nasError = "未能保存这个位置。" }
+        do { try save(); mountedNAS = nil; nasDate = nil; nasError = nil; lastSyncAt = .distantPast; syncedArchiveIdentity = nil }
+        catch { configuration = previous; nasError = "未能保存这个位置。" }
     }
     func openNAS() {
         guard let mountedNAS, (try? mountedNAS.validate()) != nil else { return }
@@ -169,15 +170,27 @@ final class MomentsController {
         return q["halted"] as? Bool == true || q["risk_control_suspected"] as? Bool == true
             || FileManager.default.fileExists(atPath: archive.appendingPathComponent("data/.local-service.stop").path)
     }
+    @ObservationIgnored private var previousQueue: String?
     private func tick() async {
         guard available, !closing, let configuration else { return }
         defer { persistStatus() }
         let archive = URL(fileURLWithPath: configuration.archiveRoot, isDirectory: true)
         let status = MomentsFiles.json(archive.appendingPathComponent("data/local-service-status.json"))
-        let queue = MomentsFiles.json(archive.appendingPathComponent("data/image-queue.json"))
+        let queueFile = archive.appendingPathComponent("data/image-queue.json")
+        let queueIdentity = try? MomentsFiles.identity(queueFile)
+        if queueIdentity == nil || queueIdentity != previousQueue {
+            let queue = MomentsFiles.json(queueFile)
+            previousQueue = queue.isEmpty ? nil : queueIdentity
+            imageStopPreserved = queue["halted"] as? Bool == true || queue["risk_control_suspected"] as? Bool == true
+            var counts = [String: Int]()
+            for record in (queue["assets"] as? [String: [String: Any]] ?? [:]).values {
+                if let state = record["status"] as? String { counts[state, default: 0] += 1 }
+            }
+            remainingImages = (counts["queued"] ?? 0) + (counts["attempted"] ?? 0) + (counts["downloading"] ?? 0)
+            failedImages = counts["failed"] ?? 0
+        }
         let bridge = MomentsFiles.json(home.appendingPathComponent("bridge-status.json"))
         canReconfirmImages=bridge["image_resume_confirmation"] is [String:Any]
-        imageStopPreserved=queue["halted"] as? Bool == true || queue["risk_control_suspected"] as? Bool == true
         let downloadCode = bridge["download_block_reason"] as? String
             ?? (status["phase"] as? String == "watching_downloads_paused" ? status["error_code"] as? String : nil)
         imageDownloadIssue = downloadCode == "image_authorization_or_global_stop"
@@ -202,12 +215,6 @@ final class MomentsController {
                 imageRecoveryMessage="尚未收到图片检查结果，请稍后重试。"
             }
         }
-        var counts = [String: Int]()
-        for record in (queue["assets"] as? [String: [String: Any]] ?? [:]).values {
-            if let state = record["status"] as? String { counts[state, default: 0] += 1 }
-        }
-        remainingImages = (counts["queued"] ?? 0) + (counts["attempted"] ?? 0) + (counts["downloading"] ?? 0)
-        failedImages = counts["failed"] ?? 0
         postCount = status["posts"] as? Int ?? postCount
         latestPost = status["latest_post_at"] as? String ?? latestPost
         if postCount == 0 {
@@ -235,12 +242,13 @@ final class MomentsController {
               !FileManager.default.fileExists(atPath: archive.appendingPathComponent("data/.local-service.stop").path) else { return }
         var refreshRequests = [MomentsBridgeRequest]()
         do {
-            var root: URL?
-            if let mountedNAS { try mountedNAS.validate(); root = mountedNAS.root }
-            let bridgeHome = home
-            let bridgeRoot = root
-            refreshRequests = try await Task.detached(priority: .utility) { try MomentsBridge.poll(root: bridgeRoot, home: bridgeHome) }.value
+            let mount = mountedNAS, bridgeHome = home
+            refreshRequests = try await Task.detached(priority: .utility) {
+                try mount?.validate()
+                return try MomentsBridge.poll(root: mount?.root, home: bridgeHome)
+            }.value
         } catch { /* A disconnected NAS cannot block local capture. */ }
+        guard !closing, !Task.isCancelled else { return }
         busy = true; defer { busy = false }
         do {
             let fingerprint = try await Task.detached(priority: .utility) { try MomentsFiles.fingerprint(configuration) }.value
@@ -286,7 +294,7 @@ final class MomentsController {
               let template = try? String(contentsOf: templateURL, encoding: .utf8) else { return }
         lastSyncAt = Date(); syncing = true
         syncTask = Task {
-            defer { syncing = false }
+            defer { syncing = false; persistStatus() }
             do {
                 let mount = try await nasOwner.connectArchive(destination)
                 mountedNAS = mount
@@ -298,7 +306,7 @@ final class MomentsController {
                     try MomentsNAS.sync(archive: archive, destination: mount.root, template: template,
                         validate: { try mount.validate() }, reclaim: true)
                 }.value
-                syncedArchiveIdentity = identityBefore; nasDate = Date(); nasError = nil; persistStatus()
+                syncedArchiveIdentity = identityBefore; nasDate = Date(); nasError = nil
             } catch {
                 let code = (error as? MomentsFault)?.code ?? (error as? NASRuntimeFailure)?.rawValue
                     ?? (error as? CredentialError).map {String(describing:$0)} ?? "connection_failed"
@@ -328,7 +336,7 @@ final class MomentsController {
     }
     private func stopWorker() async -> Bool {
         guard let worker else { return true }
-        worker.terminate()
+        if worker.isRunning { worker.terminate() }
         let deadline = Date().addingTimeInterval(40)
         while worker.isRunning && Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
         guard !worker.isRunning else { message = "worker_draining"; return false }
@@ -339,7 +347,6 @@ final class MomentsController {
         closing = false; startLoop()
     }
     func stop() async -> Bool {
-        if syncing { message = "nas_draining"; return false }
         closing = true
         loop?.cancel()
         await loop?.value

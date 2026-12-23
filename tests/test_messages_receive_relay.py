@@ -22,7 +22,7 @@ class MessagesReceiveRelayTests(unittest.TestCase):
         cls.root=Path(cls.temporary.name)
         common=["xcrun","swiftc","-swift-version","6","-target","arm64-apple-macos14.0","-module-cache-path",str(cls.root/"cache"),"-parse-as-library"]
         cls.executable=cls.root/"native"
-        args=common+["-D","ARL_MESSAGES_RECEIVE_FIXTURE",str(ROOT/"macOS/ARLControl/Services/MessagesReceiveCore.swift"),str(ROOT/"macOS/ARLControl/Services/MessagesReceiveRelayServer.swift"),str(ROOT/"tests/MessagesReceiveRelayTests.swift"),"-lsqlite3","-o",str(cls.executable)]
+        args=common+["-D","ARL_MESSAGES_RECEIVE_FIXTURE",str(ROOT/"macOS/ARLControl/Services/RemindersNativeSocket.swift"),str(ROOT/"macOS/ARLControl/Services/MessagesReceiveCore.swift"),str(ROOT/"macOS/ARLControl/Services/MessagesReceiveRelayServer.swift"),str(ROOT/"tests/MessagesReceiveRelayTests.swift"),"-lsqlite3","-o",str(cls.executable)]
         built=subprocess.run(args,capture_output=True,text=True,timeout=120)
         if built.returncode:raise AssertionError(built.stdout+built.stderr)
         cls.helper=cls.root/"PeerSignatureHelper"

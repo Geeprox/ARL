@@ -24,7 +24,9 @@ enum MomentsFiles {
             attributes: [.posixPermissions: 0o700])
     }
     static func isLink(_ url: URL) -> Bool {
-        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+        var info = stat()
+        if lstat(url.path, &info) != 0 { return errno != ENOENT }
+        return info.st_mode & S_IFMT == S_IFLNK
     }
     static func json(_ url: URL) -> [String: Any] {
         guard let data = try? Data(contentsOf: url), let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
@@ -126,12 +128,14 @@ enum MomentsBridge {
         guard url.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/"), !MomentsFiles.isLink(root) else { throw MomentsFault(code: "bridge_scope") }
         var cursor = root
         for part in url.path.dropFirst(root.path.count).split(separator: "/") {
+            guard part != "..", part != "." else { throw MomentsFault(code: "bridge_scope") }
             cursor.appendPathComponent(String(part), isDirectory: true)
-            guard !MomentsFiles.isLink(cursor) else { throw MomentsFault(code: "bridge_symlink") }
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: cursor.path, isDirectory: &isDirectory) {
-                guard isDirectory.boolValue else { throw MomentsFault(code: "bridge_not_directory") }
+            var info = stat()
+            if lstat(cursor.path, &info) == 0 {
+                guard info.st_mode & S_IFMT != S_IFLNK else { throw MomentsFault(code: "bridge_symlink") }
+                guard info.st_mode & S_IFMT == S_IFDIR else { throw MomentsFault(code: "bridge_not_directory") }
             } else {
+                guard errno == ENOENT else { throw MomentsFault(code: "bridge_scope") }
                 try FileManager.default.createDirectory(at: cursor, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
         }

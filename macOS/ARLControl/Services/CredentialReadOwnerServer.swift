@@ -67,7 +67,7 @@ final class CredentialReadOwnerServer: @unchecked Sendable {
         }
         while !stop.cancelled {
             var poller = pollfd(fd: listener.fd, events: Int16(POLLIN), revents: 0)
-            let count = poll(&poller, 1, 50)
+            let count = poll(&poller, 1, 250)
             if count < 0 && errno == EINTR { continue }
             guard count >= 0 else { throw OwnerReadFault.unavailable }
             if count == 0 { continue }

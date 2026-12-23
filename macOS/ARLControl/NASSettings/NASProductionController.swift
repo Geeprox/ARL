@@ -685,7 +685,9 @@ final class NASProductionController: ARLNASSetupBackend, ARLNASCredentialConsume
         let owner = owner, captured = serial
         polling = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                // The worker performs network health checks at 15 second intervals.
+                // Explicit file operations still verify the live session immediately.
+                try? await Task.sleep(for: .seconds(NSApp?.isActive == true ? 2 : 15))
                 guard !Task.isCancelled else { return }
                 let current = await owner.status()
                 guard let self, self.serial == captured, !Task.isCancelled else { return }

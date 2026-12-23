@@ -54,9 +54,13 @@ class BundledRuntimeWatchdogTests(unittest.TestCase):
     def test_managed_foreground_launch_is_bound_to_reviewed_agent_and_current_pid(self):
         with build_area('managed-launch-policy',toolchain='swift6-macos',reproduce=['python3','-B','-m','unittest','tests.test_bundled_runtime_watchdog']) as output:
             binary=output/'checks'
-            built=subprocess.run(['xcrun','swiftc','-swift-version','6','-module-cache-path',str(output/'cache'),'-parse-as-library',str(ROOT/'macOS/ARLControl/Services/ManagedLaunch.swift'),str(ROOT/'tests/ManagedLaunchTests.swift'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
+            gate=ROOT/'integrations/credentials_login/Module/Sources/ARLCredentialOnboarding/LoginDeployment.swift'
+            monitor=output/'Monitor.swift'
+            source=gate.read_text()
+            monitor.write_text('import Foundation\n'+source[source.index('final class BundleChangeMonitor'):])
+            built=subprocess.run(['xcrun','swiftc','-swift-version','6','-module-cache-path',str(output/'cache'),'-parse-as-library',str(ROOT/'macOS/ARLControl/Services/ManagedLaunch.swift'),str(ROOT/'tests/ManagedLaunchTests.swift'),str(monitor),'-o',str(binary)],capture_output=True,text=True,timeout=60)
             self.assertEqual(built.returncode,0,built.stdout+built.stderr)
-            result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
+            result=subprocess.run([str(binary),str(output)],capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('expiring window intent checks passed',result.stdout)
 

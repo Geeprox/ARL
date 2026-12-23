@@ -332,8 +332,9 @@ final class RuntimeStore {
             credentialOwnerMessage = nil
         }
     }
-    func refresh(resetLogs: Bool = false) async {
-        calendarPermission.refresh()
+    func refresh(resetLogs: Bool = false, menuOnly: Bool = false) async {
+        guard !exitRequested else { return }
+        if !menuOnly { calendarPermission.refresh() }
         observeCredentialOwner()
         defer { observeCredentialOwner() }
         guard !requiresIsolatedHome else { snapshot = nil; control = .unavailable; modules = .unavailable("dev_runtime_home_required"); permissions = .unavailable("dev_runtime_home_required"); errorCode = "dev_runtime_home_required"; return }
@@ -342,7 +343,9 @@ final class RuntimeStore {
         reading = true
         defer { reading = false }
         do {
-            snapshot = try await service.read(); errorCode = nil; lastUpdated = Date()
+            snapshot = try await service.read(); errorCode = nil
+            if menuOnly { return }
+            lastUpdated = Date()
             runtimeDescription = await service.readRuntimeDescription()
             do {
                 let next = try await service.readControlPlane(); control = next; controlError = nil
@@ -360,7 +363,7 @@ final class RuntimeStore {
                 controlError = code
                 if Self.explicitLossCodes.contains(code) {
                     invalidateRuntime(code)
-                    if code == "disconnected" { await refreshIndependentNativeStatus() }
+                    if !menuOnly && code == "disconnected" { await refreshIndependentNativeStatus() }
                     return
                 }
                 if control.logs.value == nil && lastSuccessfulLogPage == nil {
@@ -376,12 +379,13 @@ final class RuntimeStore {
             errorCode = code
             if Self.explicitLossCodes.contains(code) {
                 invalidateRuntime(code)
-                if code == "disconnected" { await refreshIndependentNativeStatus() }
+                if !menuOnly && code == "disconnected" { await refreshIndependentNativeStatus() }
                 return
             }
             // A failed poll is not an observed disconnection. Keep the last
             // successful snapshot and its original timestamp until recovery.
         }
+        guard !menuOnly else { return }
         let generation=permissionGeneration
         let nextPermissions=await service.readPermissions()
         if generation==permissionGeneration{permissions=nextPermissions}

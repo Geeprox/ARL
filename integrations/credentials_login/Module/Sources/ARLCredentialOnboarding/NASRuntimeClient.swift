@@ -4,12 +4,19 @@ import CryptoKit
 import Security
 
 enum NASRuntimeResources {
+    private static let inventoryLock = NSLock()
+    private nonisolated(unsafe) static var verifiedImage: UUID?
     static func verify(bundleURL: URL, gate: any DeploymentGate) throws -> URL {
         try gate.verify()
         guard let bundle = Bundle(url: bundleURL), let resources = bundle.resourceURL,
               let expected = bundle.object(forInfoDictionaryKey: "ARLNASRuntimeInventorySHA256") as? String,
               MusicRuntimeResources.validHash(expected) else { throw CredentialError.deploymentNotApproved }
         let root = resources.appendingPathComponent("NASRuntime")
+        // Reuse inventory only for the exact continuously monitored image.
+        // The gate has already checked running code. Fixture gates never reuse.
+        let native = gate as? NativeLoginDeploymentGate
+        let image = native?.deployment.bundleURL == bundleURL ? native?.imageGeneration : nil
+        if let image, inventoryLock.withLock({ verifiedImage == image }) { return root }
         let manifestURL = root.appendingPathComponent("inventory.json")
         let size = try manifestURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard (1...4_000_000).contains(size) else { throw CredentialError.identityMismatch }
@@ -37,6 +44,9 @@ enum NASRuntimeResources {
             guard MusicRuntimeResources.hash(raw) == sha else { throw CredentialError.identityMismatch }
         }
         try gate.verify()
+        if let image, image == native?.imageGeneration {
+            inventoryLock.withLock { verifiedImage = image }
+        }
         return root
     }
 }

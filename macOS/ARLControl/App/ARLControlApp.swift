@@ -34,15 +34,19 @@ final class ControlDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store = RuntimeStore.active else { return .terminateNow }
-        Task { @MainActor in sender.reply(toApplicationShouldTerminate: await store.stopBackground()) }
+        Task { @MainActor in
+            let stopped = await store.stopBackground()
+            if stopped { ManagedLaunch.rememberQuit() }
+            sender.reply(toApplicationShouldTerminate: stopped)
+        }
         return .terminateLater
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 受管实例接收前台打开请求，即使上一次主窗口已经关闭。
         Task { @MainActor in
+            guard Bundle.main.bundleURL.standardizedFileURL == ManagedLaunch.target.standardizedFileURL else { return }
             while !Task.isCancelled {
-                if Bundle.main.bundleURL.standardizedFileURL == ManagedLaunch.target.standardizedFileURL,
-                   ManagedLaunch.consumeWindowIntent() { presentControlWindow() }
+                if ManagedLaunch.consumeWindowIntent() { presentControlWindow() }
                 do { try await Task.sleep(for:.milliseconds(250)) } catch { return }
             }
         }
@@ -78,6 +82,7 @@ final class ControlDelegate: NSObject, NSApplicationDelegate {
         if ["--manage","--internal-app-state","--internal-app-quit","--internal-code-check","--internal-codex-plan","--internal-reminders-state","--internal-reminders-quit","--internal-nas-acceptance"].contains(args.first ?? "") {
             exit(InstallManagement.run(args))
         }
+        if ManagedLaunch.suppressRestart(args) { exit(0) }
         if ManagedLaunch.handoffForeground() { exit(0) }
         ARLControlApp.main()
     }

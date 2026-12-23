@@ -153,17 +153,7 @@ enum MomentsNAS {
         return snapshot
     }
     private static func safeDirectory(_ path: URL, under root: URL) throws {
-        guard path.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") else { throw MomentsFault(code: "unsafe_nas_path") }
-        var cursor = root
-        for part in path.path.dropFirst(root.path.count).split(separator: "/") {
-            cursor.appendPathComponent(String(part), isDirectory: true)
-            guard !MomentsFiles.isLink(cursor) else { throw MomentsFault(code: "unsafe_nas_path") }
-            var directory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: cursor.path, isDirectory: &directory) {
-                guard directory.boolValue else { throw MomentsFault(code: "unsafe_nas_path") }
-            } else {
-                try FileManager.default.createDirectory(at: cursor, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            }
-        }
+        do { try MomentsBridge.directory(path, under: root) }
+        catch is MomentsFault { throw MomentsFault(code: "unsafe_nas_path") }
     }
 }

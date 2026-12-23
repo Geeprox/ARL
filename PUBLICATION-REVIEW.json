@@ -402,6 +402,13 @@
       }
     },
     {
+      "path": "docs/RUNTIME-SUPERVISION.md",
+      "sha256": "179610f77d62d700227fe5a78e436d1e94290d7cff36cb0debb68f029b5d53b3",
+      "categories": {
+        "private_app_reference": "The documentation names the existing Friday integration when describing window visibility. No user data or deployment details."
+      }
+    },
+    {
       "path": "docs/SELECTED-MATERIAL-TRANSPORT.json",
       "sha256": "8337691e4504f3dfb7a3ba29385d59c7b41609c9fc3d71d9735e2a5870b62bbc",
       "categories": {
@@ -866,21 +873,21 @@
     },
     {
       "path": "macOS/ARLControl/Moments/MomentsController.swift",
-      "sha256": "9521b4a4753aa4f760ac547fd80bac533ccef84eafbc2913c607f8077e346b57",
+      "sha256": "0507bda36e53a6266fc8170772e95575e7121e0d2890947827cb98a404044c9a",
       "categories": {
         "private_app_reference": "Friday is the documented archive subdirectory format; no account, host or archive content."
       }
     },
     {
       "path": "macOS/ARLControl/Moments/MomentsFiles.swift",
-      "sha256": "d13f3c5669daec54f184a6da850967914e6d69fd0b4dbbb7571650bfce127425",
+      "sha256": "df7c7636c792779486eee625dd497f43b7389cdd512d6eb0f2c4e93b4df0228b",
       "categories": {
         "private_app_reference": "Intentional integration module, fixture, test or documentation names; no operational state."
       }
     },
     {
       "path": "macOS/ARLControl/Moments/MomentsNAS.swift",
-      "sha256": "e2aa818b0264605db3c37ca56959c1b1b56e8f71fa25a9110c074853f341a298",
+      "sha256": "9ea865bb0357b2d9b29fd430f956233dd195fcbadfefca2c4166314d40834c17",
       "categories": {
         "private_app_reference": "Intentional integration module, fixture, test or documentation names; no operational state."
       }

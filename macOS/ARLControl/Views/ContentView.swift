@@ -3,6 +3,10 @@ import AppKit
 import ARLCredentialHostCore
 
 struct ContentView: View {
+    static var windowVisible: Bool {
+        guard NSApp.activationPolicy() == .regular, !NSApp.isHidden else { return false }
+        return NSApp.windows.contains { $0.title == "ARL" && $0.isVisible && $0.occlusionState.contains(.visible) }
+    }
     let store: RuntimeStore
     let codexSettings: CodexNativeController?
     @State private var selection: ControlSection?
@@ -42,7 +46,8 @@ struct ContentView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled else { break }
-                if autoRefresh { await store.refresh() }
+                guard autoRefresh else { continue }
+                await store.refresh(menuOnly: !Self.windowVisible)
             }
         }
     }

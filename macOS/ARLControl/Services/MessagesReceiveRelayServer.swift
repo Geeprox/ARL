@@ -85,7 +85,7 @@ final class MessagesReceiveRelayServer: @unchecked Sendable {
             defer { state.finish(clean: lease.close()) }
             while !state.cancelled {
                 var p = pollfd(fd: lease.fd, events: Int16(POLLIN), revents: 0)
-                let ready = poll(&p, 1, 50)
+                let ready = poll(&p, 1, 250)
                 if ready < 0 && errno == EINTR { continue }
                 if ready <= 0 { if ready < 0 { break }; continue }
                 let fd = accept(lease.fd, nil, nil)
@@ -177,35 +177,12 @@ final class MessagesReceiveRelayServer: @unchecked Sendable {
         }
         guard offset == bytes.count else { throw MessagesReceiveFault("receive_relay_deadline_or_limit") }
     }
-    private static func flat(_ data: Data) throws -> [String: Any] {
-        guard data.count <= 16384, let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw MessagesReceiveFault("invalid_receive_request") }
-        let bytes = Array(data); var at = 0, keys = Set<String>()
-        func space() { while at < bytes.count && [9, 10, 13, 32].contains(bytes[at]) { at += 1 } }
-        func quoted() throws -> String {
-            guard at < bytes.count && bytes[at] == 34 else { throw MessagesReceiveFault("invalid_receive_request") }; let start = at; at += 1; var escaped = false
-            while at < bytes.count { let byte = bytes[at]; at += 1; if escaped { escaped = false; continue }; if byte == 92 { escaped = true; continue }; if byte == 34 {
-                guard let value = try JSONSerialization.jsonObject(with: Data(bytes[start..<at]), options: .fragmentsAllowed) as? String else { throw MessagesReceiveFault("invalid_receive_request") }; return value
-            } }
-            throw MessagesReceiveFault("invalid_receive_request")
-        }
-        space(); guard at < bytes.count && bytes[at] == 123 else { throw MessagesReceiveFault("invalid_receive_request") }; at += 1; space()
-        if at < bytes.count && bytes[at] == 125 { at += 1 } else {
-            while true {
-                let key = try quoted(); guard keys.insert(key).inserted else { throw MessagesReceiveFault("duplicate_receive_key") }; space()
-                guard at < bytes.count && bytes[at] == 58 else { throw MessagesReceiveFault("invalid_receive_request") }; at += 1; space()
-                if at < bytes.count && bytes[at] == 34 { _ = try quoted() } else {
-                    let start = at; while at < bytes.count && ![44, 125, 9, 10, 13, 32].contains(bytes[at]) { at += 1 }
-                    guard String(decoding: bytes[start..<at], as: UTF8.self) == "1" else { throw MessagesReceiveFault("invalid_receive_request") }
-                }
-                space(); guard at < bytes.count else { throw MessagesReceiveFault("invalid_receive_request") }
-                if bytes[at] == 125 { at += 1; break }
-                guard bytes[at] == 44 else { throw MessagesReceiveFault("invalid_receive_request") }; at += 1; space()
-            }
-        }
-        space(); guard at == bytes.count && keys == Set(object.keys) else { throw MessagesReceiveFault("invalid_receive_request") }; return object
-    }
     private static func decode(_ data: Data) throws -> MessagesReceiveRelayRequest {
-        let object = try flat(data)
+        let object: [String: Any]
+        do { object = try RemindersNativeIO.flatObject(data) }
+        catch let error as RemindersTransportFault where error.code == "duplicate_key" {
+            throw MessagesReceiveFault("duplicate_receive_key")
+        } catch { throw MessagesReceiveFault("invalid_receive_request") }
         guard Set(object.keys) == ["schema_version", "request_id", "method", "consumer_app_id", "consumer_session_id", "consumer_generation", "parameters_json"],
               object["schema_version"] as? Int == 1, let id = object["request_id"] as? String, UUID(uuidString: id)?.uuidString.lowercased() == id,
               let method = object["method"] as? String, ["messages.receive.status", "messages.receive.pull", "messages.receive.ack"].contains(method),
